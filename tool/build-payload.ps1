@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     组装安装器用的 payload（安装素材）。
 
@@ -109,7 +109,10 @@ $all = @(Get-ChildItem -LiteralPath $Payload -Recurse -File)
 Write-Host ''
 Write-Host ("payload：{0} 个文件 / {1:N1} MB  →  {2}" -f $all.Count, (($all | Measure-Object Length -Sum).Sum / 1MB), $Payload) -ForegroundColor Green
 
-# 图标内容哈希（安装器会用同样的规则给快捷方式生成 app_icon_<hash>.ico）
+# 图标内容哈希（FNV-1a）—— ⚠️ 只用来**核对自己打进去的是哪一版图标**，不再影响快捷方式。
+# 2026-10-24 起安装器把快捷方式图标直接指向 `LxAI.exe,0`（exe 内嵌），
+# 不再生成 `app_icon_<hash>.ico`。这里保留哈希，是为了能一眼看出 payload 里的
+# app_icon.ico 是新的还是旧的（历史上曾因此打出过白图标的包）。
 if (Test-Path -LiteralPath (Join-Path $Payload 'app_icon.ico')) {
     $bytes = [IO.File]::ReadAllBytes((Join-Path $Payload 'app_icon.ico'))
     # ⚠️ 必须用 [int64] 运算再取模 2^32：

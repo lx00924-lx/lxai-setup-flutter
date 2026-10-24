@@ -303,9 +303,36 @@ InstallResult RunInstall(const InstallOptions& options, const ProgressFn& onProg
       (hasInfo && !app.fileDescription.empty()) ? app.fileDescription : appName;
 
   ShortcutSpec spec;
-  spec.target = appExe;
+
+  // ⚠️ 为什么快捷方式不直接指向 `LxAI.exe`（2026-10-24 实测，用户报"图标全白"）：
+  //
+  // Windows 的图标缓存**只认路径**，不认文件内容。往同一个路径反复覆盖安装时，
+  // 缓存里那份坏掉的记录永远不会刷新 —— 表现是**桌面图标和任务栏图标都是白纸**。
+  // 实测排除过的做法（全部无效）：杀掉并重启 explorer、删除 `iconcache*.db`、
+  // 清注册表 `IconStreams`、把 exe 的创建/修改时间改成"现在"。
+  // **把同一个 exe 换个文件名，图标立刻正常** —— 这一条把根因钉死在"路径"上。
+  //
+  // 所以：在安装目录里放一份**固定名字的启动器副本**，快捷方式指向它。
+  // 原 `LxAI.exe` 保持不动 —— 卸载器、开机自启、桥接的进程管理都还按原名找它，
+  // 改名会牵动一大串，不值得。
+  //
+  // 代价只有一份 170 KB 的副本；换来的是**不管覆盖安装多少次，图标永远是新的**，
+  // 因为每次安装都是往这个副本路径写入新内容，而新路径的缓存在第一次见到时就正确。
+  const std::wstring launcherExe = options.installDir + L"\\LxAI-app.exe";
+  bool launcherReady = false;
+  if (!appExe.empty()) {
+    // FALSE = 允许覆盖（覆盖安装时这个文件已经存在）
+    launcherReady = CopyFileW(appExe.c_str(), launcherExe.c_str(), FALSE) != FALSE;
+    if (!launcherReady) {
+      // 被占用是最常见的失败原因（App 还开着）。不影响安装，回退到原 exe：
+      // 图标可能还是白的，但程序能用 —— 比装不上强。
+      launcherReady = false;
+    }
+  }
+
+  spec.target = launcherReady ? launcherExe : appExe;
   spec.workingDir = options.installDir;
-  spec.iconPath = appExe + L",0";
+  spec.iconPath = spec.target + L",0";
   spec.description = description;
 
   if (options.desktopIcon) {
@@ -314,6 +341,27 @@ InstallResult RunInstall(const InstallOptions& options, const ProgressFn& onProg
       spec.linkPath = dir + L"\\" + appName + L".lnk";
       std::wstring ignored;
       if (CreateShortcut(spec, &ignored)) ++result.shortcutsCreated;
+    }
+  } else {
+    // ⚠️ **就算这次没勾"创建桌面图标"，也要修正桌面上已经存在的那个快捷方式。**
+    //
+    // 踩过的坑（2026-10-24，用户实测）：早先的安装器会把桌面快捷方式的图标指到一个
+    // **独立 .ico 文件**（`app_icon_xxxx.ico`）。后来安装器改成指向 exe 内嵌图标，
+    // 但如果这次安装没勾桌面图标，那个老快捷方式就不会被重建 —— 它继续指向老的 .ico，
+    // 于是覆盖安装之后**桌面图标变白**（用户看到的是"空白/白纸"）。
+    //
+    // 判断依据只看"文件在不在"，不看内容：`CreateShortcut` 的 Save 带
+    // `fRemember = TRUE`，会原地覆盖，所以重建一次就是幂等的。
+    // 失败无所谓（桌面可能没有这个 lnk），不报错、不计数。
+    const std::wstring dir = DesktopDir(false);
+    if (!dir.empty()) {
+      const std::wstring existing = dir + L"\\" + appName + L".lnk";
+      if (GetFileAttributesW(existing.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        ShortcutSpec repair = spec;
+        repair.linkPath = existing;
+        std::wstring ignored;
+        if (CreateShortcut(repair, &ignored)) ++result.shortcutsCreated;
+      }
     }
   }
 
