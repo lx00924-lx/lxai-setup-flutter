@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     组装安装器用的 payload（安装素材）。
 
@@ -81,6 +81,21 @@ foreach ($f in 'NOTICE', 'TERMS.md', 'PRIVACY.md') {
     if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination $Payload -Force }
 }
 
+# 第三方许可文本：WebView2 / Expat / miniz 的许可要求"随二进制分发时附带许可与声明"。
+# 源在仓库根的 licenses\，这里整目录搬进 payload\ —— 安装包解压后落在安装目录的 licenses\。
+# ⚠️ 不要改成手工往 payload 里塞：payload 是生成物，手工放的东西下次跑本脚本就对不上了。
+Write-Host '    → 第三方许可文本'
+$licSrc = Join-Path $ProjRoot 'licenses'
+$licDst = Join-Path $Payload 'licenses'
+if (Test-Path -LiteralPath $licSrc) {
+    if (Test-Path -LiteralPath $licDst) { Remove-Item -LiteralPath $licDst -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $licDst | Out-Null
+    Copy-Item -Path (Join-Path $licSrc '*') -Destination $licDst -Force
+    Write-Ok ("licenses\  {0} 个文件" -f @(Get-ChildItem -LiteralPath $licDst -File).Count)
+} else {
+    Write-Warn2 "缺少 $licSrc —— 第三方许可文本不会随包分发"
+}
+
 Write-Host '    → 应用图标（快捷方式图标的来源）'
 $icoSrc = Join-Path $RepoRoot 'flutter_app\windows\runner\resources\app_icon.ico'
 if (Test-Path -LiteralPath $icoSrc) {
@@ -97,6 +112,8 @@ $checks = @{
     'python\python.exe'     = '私有运行时'
     'app_icon.ico'          = '快捷方式图标'
     'NOTICE'                = '许可声明'
+    'licenses\WebView2-LICENSE.txt' = 'WebView2 许可'
+    'licenses\Expat.txt'            = 'Expat 许可'
 }
 $bad = 0
 foreach ($k in $checks.Keys) {

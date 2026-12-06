@@ -29,8 +29,13 @@
 ```powershell
 flutter run -d windows              # 开发（热重载）
 flutter build windows --release     # 产物：build\windows\x64\runner\Release\lxai_setup.exe
-powershell -File tool\build-payload.ps1   # 把 App 产物 + 私有 Python 铺进 payload\
+powershell -File tool\build-payload.ps1     # 把 App 产物 + 私有 Python + 许可文本铺进 payload\
+powershell -File tool\build-installer.ps1   # 拼成单文件 exe，产物在 output\
 ```
+
+⚠️ `build-payload.ps1` 会**整个覆盖** `payload\app` 和 `payload\python`，而 App 产物它优先取
+`..\flutter-app\...\Release`（打包目录）、取不到才回退源码仓。所以**跑之前先确认那处的产物是最新的**
+—— 否则会把 payload 里较新的 App 换回旧版，而脚本只在"用了源码仓"时才会警告。
 
 **开发期必须把 `payload\` 和 exe 放在一起**（引擎会从 exe 所在目录逐级向上找它），
 所以现在还不是"一个 exe 拷到哪都能装"的形态 —— 原因与出路见「单文件安装包」一节。
@@ -48,6 +53,8 @@ powershell -File tool\build-payload.ps1   # 把 App 产物 + 私有 Python 铺�
 | `lib/pages/` | 欢迎 / 选项 / 进度 / 完成 / 卸载确认 |
 | `lib/widgets/` | 自绘标题栏、左侧品牌区、主次按钮 |
 | `tool/build-payload.ps1` | 组装 `payload\`（App 产物 + 私有 Python 运行时 + 许可文本 + 图标） |
+| `licenses/` | 随安装包分发的第三方许可文本（WebView2 / Expat / miniz），整目录被复制进 `payload\licenses\` |
+| `native/third_party/` | 编进宿主的第三方代码与库：`Microsoft.Web.WebView2`（SDK 及其许可文件）、`miniz`（读尾部 ZIP） |
 | `assets/` | 品牌图标（由 LxAI 的 `tools/make_icons.py` 生成）与功能截图 |
 
 ## 里程碑
@@ -420,6 +427,37 @@ powershell -ExecutionPolicy Bypass -File native\build.ps1   # 拉 SDK → CMake 
   # 还原：拷回 .lnk、删掉测试新建的开始菜单项、Set-ItemProperty 写回原值
   ```
 
+## 第三方组件与许可
+
+安装器不是纯自研的 exe：宿主里静态链接了两个第三方库，素材包里还带着一整套 Python 运行时。
+它们各自的许可都要求"随二进制分发时附带许可与声明"，所以这些文本**必须随安装包发出去** ——
+装完后在安装目录的 `licenses\` 下能看到。
+
+| 组件 | 用在哪 | 许可 | 文本在哪 |
+| :--- | :--- | :--- | :--- |
+| Microsoft.Web.WebView2 SDK 1.0.4258.31 | 宿主界面（静态链接 `WebView2LoaderStatic.lib`） | BSD-3-Clause | `licenses\WebView2-LICENSE.txt` + `licenses\WebView2-NOTICE.txt` |
+| miniz 3.1.2 | 读追加在 exe 尾部的 ZIP 素材段 | MIT | `licenses\miniz.txt` |
+| Expat（`pyexpat.pyd`） | 私有 Python 运行时的一部分 | MIT | `licenses\Expat.txt` |
+| CPython 3.13 运行时 | 跑 `lxai_bridge.py` | PSF（含 libffi、OpenSSL/Apache-2.0） | `payload\python\LICENSE.txt`，运行时自带 |
+| websockets 17.1 | 桥接脚本的依赖 | BSD-3-Clause | 运行时里 `websockets-*.dist-info` 自带 |
+| App 自身及其 Dart/npm 依赖 | `payload\app\` | 见主仓库 | `payload\NOTICE` + App 内「关于 → 开源许可」页 |
+
+维护规则：
+
+- **源在仓库根的 `licenses\`**，`tool\build-payload.ps1` 会整目录复制进 `payload\licenses\`。
+  **不要手工往 `payload\` 里塞** —— 那是生成物，下次跑脚本就对不上了。
+- 前两份是从 `native\third_party\Microsoft.Web.WebView2.1.0.4258.31\` **原样复制**的。
+  升级 SDK 时要连许可文件一起换：版本变了，NOTICE 的内容也可能变。
+- `Expat.txt` 之所以单独成文件：CPython 自带的 `LICENSE.txt`（645 行）里有 PSF、libffi 和
+  OpenSSL/Apache-2.0 全文，**唯独没有 Expat 这一段**，只能自己补。
+- 改了这里要重跑 `tool\build-payload.ps1` 和 `tool\build-installer.ps1`，
+  `build-payload.ps1` 的自检会确认 `licenses\` 下的文件到位。
+
+⚠️ **WebView2 的 Evergreen Runtime 不在上表里**：它是微软自己装进系统的外部运行时，
+不随本安装包分发，代码只负责检测并引导用户安装（详见「单文件安装包」一节）。
+
 ## 许可
 
 Apache-2.0（与 LxAI 项目一致）。
+
+随包分发的第三方组件、各自的许可条款和文本位置见上一节。
