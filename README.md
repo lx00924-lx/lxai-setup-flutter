@@ -427,6 +427,14 @@ powershell -ExecutionPolicy Bypass -File native\build.ps1   # 拉 SDK → CMake 
   # 还原：拷回 .lnk、删掉测试新建的开始菜单项、Set-ItemProperty 写回原值
   ```
 
+- ⚠️ **卸载页的两个勾选项会动真实用户数据（2026-12-16 晚加，默认不勾）**：
+  「同时删除本机用户数据」删的是 `FOLDERID_Documents` 下白名单里的 Hive/同步日志
+  （`auth_box*` / `settings_box*` / `sessions_box*` / `messages_box*` /
+  `music_library_box*` 的 `.hive` / `.lock`）和 `%APPDATA%\LxAI Team\LxAI` 缓存；
+  「同时删除下载的音乐」删的是 `FOLDERID_Music\LxAI`（只删这个默认下载目录，
+  用户手动添加的文件夹不碰）。`LOCALAPPDATA` 沙箱**隔离不了**这些目录 ——
+  测这两个选项前先备份或只在副本环境里测。不勾时行为不变（用户数据保留）。
+
 ## 第三方组件与许可
 
 安装器不是纯自研的 exe：宿主里静态链接了两个第三方库，素材包里还带着一整套 Python 运行时。
