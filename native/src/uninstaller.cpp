@@ -62,6 +62,134 @@ bool RemoveTree(const std::wstring& dir) {
 
 std::wstring Quote(const std::wstring& s) { return L"\"" + s + L"\""; }
 
+/// 取 Known Folder 的真实路径（2026-12-16 晚）。
+///
+/// **不能**用 `%USERPROFILE%` 拼 —— 用户可能在「属性 → 位置」里把「音乐」
+/// 重定向到别的盘，环境变量还停在 `C:\Users\<name>`。系统设置里看到的那个
+/// 位置才是真的。
+std::wstring KnownFolderPath(REFKNOWNFOLDERID id) {
+  PWSTR raw = nullptr;
+  const HRESULT hr = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, nullptr, &raw);
+  if (FAILED(hr) || raw == nullptr) {
+    if (raw) CoTaskMemFree(raw);
+    return L"";
+  }
+  std::wstring path(raw);
+  CoTaskMemFree(raw);
+  while (path.size() > 3 && (path.back() == L'\\' || path.back() == L'/')) path.pop_back();
+  return path;
+}
+
+/// 文档目录里属于 App 的用户数据文件（**白名单**）。只认这些，别的一律不动：
+/// Hive 的 `.hive` / `.lock`（含按账号分箱的 `*_<hex>.hive`）和两份同步日志。
+bool IsUserDataFileName(const std::wstring& lowerName) {
+  static const wchar_t* kPrefixes[] = {
+      L"auth_box", L"settings_box", L"sessions_box",
+      L"messages_box", L"music_library_box",
+  };
+  const bool hiveLike =
+      lowerName.size() > 5 &&
+      (lowerName.compare(lowerName.size() - 5, 5, L".hive") == 0 ||
+       lowerName.compare(lowerName.size() - 5, 5, L".lock") == 0);
+  if (hiveLike) {
+    for (const wchar_t* p : kPrefixes) {
+      if (lowerName.rfind(p, 0) == 0) return true;
+    }
+  }
+  return lowerName == L"lxai_sync.log" || lowerName == L"lxai_sync_error.log";
+}
+
+/// 递归数一下目录里有多少普通文件（给「删了 N 个文件」的提示用）。
+int CountFilesUnder(const std::wstring& dir) {
+  std::error_code ec;
+  int n = 0;
+  for (fs::recursive_directory_iterator it(
+           dir, fs::directory_options::skip_permission_denied, ec),
+       end;
+       !ec && it != end; it.increment(ec)) {
+    std::error_code inner;
+    if (it->is_regular_file(inner)) ++n;
+  }
+  return n;
+}
+
+/// 删除「本机用户数据」（只有用户勾了才调）。
+///
+/// 边界（所有者 2026-12-16 晚定的）：
+///   · Documents 里只删白名单文件（[IsUserDataFileName]），**不整目录删**；
+///   · `%APPDATA%\LxAI Team\LxAI` 整个是 App 自己的缓存目录，可整棵删；
+///   · 用户手动添加的音乐文件夹**永远不碰**（只删默认下载目录，见
+///     [RemoveDownloadedMusic]）。
+void RemoveUserData(UninstallResult* result) {
+  const std::wstring docs = KnownFolderPath(FOLDERID_Documents);
+  int failed = 0;
+  std::wstring firstError;
+  if (docs.empty()) {
+    ++failed;
+    firstError = L"拿不到「文档」目录";
+  } else {
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW((docs + L"\\*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+      do {
+        const std::wstring name = fd.cFileName;
+        if (!IsUserDataFileName(ToLower(name))) continue;
+        const std::wstring path = docs + L"\\" + name;
+        if (DeleteFileW(path.c_str())) {
+          ++result->userDataFilesDeleted;
+        } else {
+          ++failed;
+          if (firstError.empty()) {
+            firstError = path + L"（错误 " + std::to_wstring(GetLastError()) + L"）";
+          }
+        }
+      } while (FindNextFileW(h, &fd));
+      FindClose(h);
+    }
+  }
+
+  const std::wstring roaming = KnownFolderPath(FOLDERID_RoamingAppData);
+  if (roaming.empty()) {
+    ++failed;
+    if (firstError.empty()) firstError = L"拿不到 AppData 目录";
+  } else {
+    const std::wstring cacheDir = roaming + L"\\LxAI Team\\LxAI";
+    if (DirExists(cacheDir)) {
+      if (RemoveTree(cacheDir)) {
+        result->userDataCacheRemoved = true;
+      } else {
+        ++failed;
+        if (firstError.empty()) firstError = L"删不掉缓存目录：" + cacheDir;
+      }
+    }
+  }
+
+  result->userDataRemoved = (failed == 0);
+  if (!result->userDataRemoved) result->userDataError = firstError;
+}
+
+/// 删除「下载的音乐」（只有用户勾了才调）。只删 `系统音乐目录\LxAI`。
+void RemoveDownloadedMusic(UninstallResult* result) {
+  const std::wstring music = KnownFolderPath(FOLDERID_Music);
+  if (music.empty()) {
+    result->musicError = L"拿不到系统「音乐」目录";
+    return;
+  }
+  const std::wstring dir = music + L"\\LxAI";
+  if (!DirExists(dir)) {
+    // 目录本来就不存在 → 目标状态已达成（0 个文件）。
+    result->musicRemoved = true;
+    return;
+  }
+  const int n = CountFilesUnder(dir);
+  if (RemoveTree(dir)) {
+    result->musicRemoved = true;
+    result->musicFilesDeleted = n;
+  } else {
+    result->musicError = L"删不掉：" + dir + L"（可能正被占用或没有权限）";
+  }
+}
+
 }  // namespace
 
 bool IsUninstallerRun() {
@@ -107,8 +235,9 @@ bool DeployUninstaller(const std::wstring& installDir, std::wstring* error) {
   return WriteTruncatedCopy(dir + L"\\uninstall.exe", error);
 }
 
-UninstallResult RunUninstall(const std::wstring& installDir,
-                             const std::function<void(const std::wstring&, double)>& onProgress) {
+UninstallResult RunUninstall(
+    const std::wstring& installDir, const UninstallOptions& options,
+    const std::function<void(const std::wstring&, double)>& onProgress) {
   UninstallResult result;
   const auto report = [&](const std::wstring& stage, double value) {
     if (onProgress) onProgress(stage, value);
@@ -204,6 +333,18 @@ UninstallResult RunUninstall(const std::wstring& installDir,
   // 顺带清掉运行时生成、但不在安装目录里的东西（当前没有，留个钩子）
   for (const wchar_t* name : kRuntimeArtifacts) {
     DeleteFileW((installDir + L"\\" + name).c_str());
+  }
+
+  // ── 5) 可选：删除本机用户数据（默认不勾）──
+  if (options.deleteUserData) {
+    report(L"正在删除本机用户数据…", 0.96);
+    RemoveUserData(&result);
+  }
+
+  // ── 6) 可选：删除下载的音乐（默认不勾；只删 系统音乐目录\LxAI）──
+  if (options.deleteMusic) {
+    report(L"正在删除下载的音乐…", 0.97);
+    RemoveDownloadedMusic(&result);
   }
 
   report(L"即将完成…", 0.98);

@@ -392,7 +392,7 @@ void PostToUiThread(const std::wstring& json) {
 /// `{install}\uninstaller\` 里，运行中删不掉；存下来等窗口关闭、进程要退出时再交给 VBS。
 std::wstring g_selfDestructDir;
 
-void RunUninstallOnWorker(std::wstring installDir) {
+void RunUninstallOnWorker(std::wstring installDir, lxai::UninstallOptions options) {
   const auto onProgress = [](const std::wstring& stage, double value) {
     wchar_t buf[64];
     swprintf_s(buf, L"%.4f", value);
@@ -400,7 +400,7 @@ void RunUninstallOnWorker(std::wstring installDir) {
                    L"\",\"value\":" + buf + L"}");
   };
 
-  const lxai::UninstallResult r = lxai::RunUninstall(installDir, onProgress);
+  const lxai::UninstallResult r = lxai::RunUninstall(installDir, options, onProgress);
 
   if (!r.ok) {
     PostToUiThread(L"{\"type\":\"install-error\",\"message\":\"" + JsonEscape(r.error) + L"\"}");
@@ -412,13 +412,20 @@ void RunUninstallOnWorker(std::wstring installDir) {
 
   PostToUiThread(L"{\"type\":\"uninstall-done\",\"files\":" + std::to_wstring(r.filesDeleted) +
                  L",\"closed\":" + std::to_wstring(r.processesClosed) + L",\"closedNames\":\"" +
-                 JsonEscape(r.closedNames) + L"\",\"dir\":\"" + JsonEscape(installDir) + L"\"}");
+                 JsonEscape(r.closedNames) + L"\",\"dir\":\"" + JsonEscape(installDir) +
+                 L"\",\"userDataRemoved\":" + (r.userDataRemoved ? L"true" : L"false") +
+                 L",\"userDataFiles\":" + std::to_wstring(r.userDataFilesDeleted) +
+                 L",\"userDataCacheRemoved\":" + (r.userDataCacheRemoved ? L"true" : L"false") +
+                 L",\"userDataError\":\"" + JsonEscape(r.userDataError) +
+                 L"\",\"musicRemoved\":" + (r.musicRemoved ? L"true" : L"false") +
+                 L",\"musicFiles\":" + std::to_wstring(r.musicFilesDeleted) +
+                 L",\"musicError\":\"" + JsonEscape(r.musicError) + L"\"}");
   g_installing = false;
 }
 
-void StartUninstall(const std::wstring& installDir) {
+void StartUninstall(const std::wstring& installDir, const lxai::UninstallOptions& options) {
   if (g_installing.exchange(true)) return;
-  std::thread(RunUninstallOnWorker, installDir).detach();
+  std::thread(RunUninstallOnWorker, installDir, options).detach();
 }
 
 
@@ -674,7 +681,11 @@ HRESULT OnWebMessageReceived(ICoreWebView2* /*sender*/, ICoreWebView2WebMessageR
                  ExtractJsonBool(msg, L"startMenuIcon", true),
                  ExtractJsonBool(msg, L"autoStart", false));
   } else if (type == L"start-uninstall") {
-    StartUninstall(ExtractJsonString(msg, L"dir"));
+    // 两个勾选项**默认 false**：前端漏传时按"不删"处理（安全方向）。
+    lxai::UninstallOptions opts;
+    opts.deleteUserData = ExtractJsonBool(msg, L"deleteUserData", false);
+    opts.deleteMusic = ExtractJsonBool(msg, L"deleteMusic", false);
+    StartUninstall(ExtractJsonString(msg, L"dir"), opts);
   } else if (type == L"elevate") {
     // 目标目录写不进去 → 以管理员身份重来一次。用户点了"否"就什么都不做，
     // 界面上的错误说明还在，他还能改目录或手动退出。
