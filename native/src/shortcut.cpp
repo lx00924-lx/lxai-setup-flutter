@@ -117,9 +117,28 @@ bool CreateShortcut(const ShortcutSpec& spec, std::wstring* error) {
   if (!spec.workingDir.empty()) link->SetWorkingDirectory(spec.workingDir.c_str());
   if (!spec.description.empty()) link->SetDescription(spec.description.c_str());
   if (!spec.iconPath.empty()) {
-    // IconLocation 的格式是 "路径,索引"。索引不合法不会报错，只是显示默认图标，
-    // 所以这里不校验，交给系统。
-    link->SetIconLocation(spec.iconPath.c_str(), 0);
+    // spec.iconPath 的约定是 "路径,索引"（见 shortcut.h）。`IShellLink::SetIconLocation`
+    // 自己会再拼上 ",索引"，所以这里必须先拆开，不能把整串当路径传进去。
+    //
+    // ⚠️ 2026-12-20 实测踩坑：以前直接 `SetIconLocation(spec.iconPath.c_str(), 0)`，
+    // 而 install_engine 给的是 `target + L",0"` → 快捷方式里存成 "...\LxAI-app.exe,0,0"。
+    // Windows 会把 `...\LxAI-app.exe,0` 当成不存在的文件名（"更改图标"弹窗就是这个），
+    // 桌面/开始菜单图标于是显示空白白纸。这里拆出真正的路径和索引，传对的参数。
+    std::wstring iconFile = spec.iconPath;
+    int iconIndex = 0;
+    const size_t comma = iconFile.find_last_of(L',');
+    if (comma != std::wstring::npos) {
+      const std::wstring tail = iconFile.substr(comma + 1);
+      if (!tail.empty()) {
+        wchar_t* end = nullptr;
+        const long parsed = wcstol(tail.c_str(), &end, 10);
+        if (end && *end == L'\0') {
+          iconIndex = static_cast<int>(parsed);
+          iconFile.erase(comma);
+        }
+      }
+    }
+    link->SetIconLocation(iconFile.c_str(), iconIndex);
   }
 
   ComPtr<IPersistFile> file;
